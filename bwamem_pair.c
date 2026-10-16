@@ -273,6 +273,15 @@ void mem_reorder_primary5(int T, mem_alnreg_v *a);
 
 #define raw_mapq(diff, a) ((int)(6.02 * (diff) / (a) + .499))
 
+// -J, paired branch: whether hit j is tied with the reported hit z of the same end. z must root its secondary_all group.
+// The margin is one-sided: group members scoring higher than z (z was chosen for pairing) are always tied.
+static inline int is_pe_tie(const mem_opt_t *opt, const mem_alnreg_v *a, int z, int j)
+{
+	const mem_alnreg_t *p = &a->a[j], *r = &a->a[z];
+	if (j == z || p->secondary_all != z || p->is_alt || p->score < opt->T) return 0;
+	return p->score >= r->score * opt->drop_ratio && r->score - p->score <= opt->tie_margin;
+}
+
 int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, const mem_pestat_t pes[4], uint64_t id, bseq1_t s[2], mem_alnreg_v a[2])
 {
 	extern int mem_mark_primary_se(const mem_opt_t *opt, int n, mem_alnreg_t *a, int64_t id);
@@ -282,7 +291,7 @@ int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, co
 
 	int n = 0, i, j, z[2], o, subo, n_sub, extra_flag = 1, n_pri[2], n_aa[2];
 	kstring_t str;
-	mem_aln_t h[2], g[2], aa[2][2];
+	mem_aln_t h[2], g[2];
 
 	str.l = str.m = 0; str.s = 0;
 	memset(h, 0, sizeof(mem_aln_t) * 2);
@@ -311,6 +320,7 @@ int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, co
 	if (n_pri[0] && n_pri[1] && (o = mem_pair(opt, bns, pac, pes, s, a, id, &subo, &n_sub, z, n_pri)) > 0) {
 		int is_multi[2], q_pe, score_un, q_se[2];
 		char **XA[2];
+		kvec_t(mem_aln_t) aa[2]; // records of each end: h[i], ALT g[i] if present, then (-J) tied secondaries
 		// check if an end has multiple hits even after mate-SW
 		for (i = 0; i < 2; ++i) {
 			for (j = 1; j < n_pri[i]; ++j)
@@ -357,35 +367,64 @@ int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, co
 				a[i].a[z[i]].secondary_all = -1;
 			}
 		}
-		if (!(opt->flag & MEM_F_ALL)) {
+		if (!(opt->flag & (MEM_F_ALL|MEM_F_TIES))) {
 			for (i = 0; i < 2; ++i)
 				XA[i] = mem_gen_alt(opt, bns, pac, &a[i], s[i].l_seq, s[i].seq);
 		} else XA[0] = XA[1] = 0;
 		// write SAM
+		kv_init(aa[0]); kv_init(aa[1]);
 		for (i = 0; i < 2; ++i) {
 			h[i] = mem_reg2aln(opt, bns, pac, s[i].l_seq, s[i].seq, &a[i].a[z[i]]);
 			h[i].mapq = q_se[i];
 			h[i].flag |= 0x40<<i | extra_flag;
 			h[i].XA = XA[i]? XA[i][z[i]] : 0;
-			aa[i][n_aa[i]++] = h[i];
+			kv_push(mem_aln_t, aa[i], h[i]);
 			if (n_pri[i] < a[i].n) { // the read has ALT hits
 				mem_alnreg_t *p = &a[i].a[n_pri[i]];
 				if (p->score < opt->T || p->secondary >= 0 || !p->is_alt) continue;
 				g[i] = mem_reg2aln(opt, bns, pac, s[i].l_seq, s[i].seq, p);
 				g[i].flag |= 0x800 | 0x40<<i | extra_flag;
 				g[i].XA = XA[i]? XA[i][n_pri[i]] : 0;
-				aa[i][n_aa[i]++] = g[i];
+				kv_push(mem_aln_t, aa[i], g[i]);
 			}
 		}
-		for (i = 0; i < n_aa[0]; ++i)
-			mem_aln2sam(opt, bns, &str, &s[0], n_aa[0], aa[0], i, &h[1]); // write read1 hits
+		n_aa[0] = aa[0].n, n_aa[1] = aa[1].n; // records whose CIGARs are owned by h[] and g[]
+		if (opt->flag & MEM_F_TIES) { // -J: append each end's tied secondaries; all records of an end use the other end's primary as mate
+			for (i = 0; i < 2; ++i) {
+				const mem_alnreg_t *r = &a[i].a[z[i]];
+				int n_tie = 1, n_out = 1; // the reported hit counts itself, also toward the cap
+				if (h[i].rid < 0 || h[i].is_alt) continue;
+				if (r->secondary_all < 0) { // z[i] roots its group (re-rooted above if it was an SE secondary); if its parent is ALT, report it alone
+					for (j = 0; j < a[i].n; ++j)
+						if (is_pe_tie(opt, &a[i], z[i], j)) ++n_tie;
+					for (j = 0; j < a[i].n; ++j) { // non-ALT hits are in descending score order, so the cap keeps the best
+						const mem_alnreg_t *p = &a[i].a[j];
+						mem_aln_t *t;
+						int tied;
+						if (j == z[i] || p->secondary_all != z[i] || p->is_alt || p->score < opt->T) continue;
+						tied = is_pe_tie(opt, &a[i], z[i], j) && (opt->max_tie_hits == 0 || n_out < opt->max_tie_hits);
+						if (!tied && !((opt->flag & MEM_F_ALL) && p->score >= r->score * opt->drop_ratio)) continue; // with -a, also write the other group members, untagged
+						t = kv_pushp(mem_aln_t, aa[i]);
+						*t = mem_reg2aln(opt, bns, pac, s[i].l_seq, s[i].seq, p);
+						t->flag |= 0x100 | 0x40<<i | extra_flag; // forced: the old SE parent has secondary < 0
+						t->mapq = 0; t->sub = -1; t->XA = 0;
+						if (tied) t->n_tie = n_tie, t->tie_diff = r->score - p->score, ++n_out; // tie_diff < 0 for hits scoring above z[i]
+					}
+				}
+				aa[i].a[0].n_tie = n_tie, aa[i].a[0].tie_diff = 0;
+			}
+		}
+		for (i = 0; i < aa[0].n; ++i)
+			mem_aln2sam(opt, bns, &str, &s[0], aa[0].n, aa[0].a, i, &h[1]); // write read1 hits
 		s[0].sam = strdup(str.s); str.l = 0;
-		for (i = 0; i < n_aa[1]; ++i)
-			mem_aln2sam(opt, bns, &str, &s[1], n_aa[1], aa[1], i, &h[0]); // write read2 hits
+		for (i = 0; i < aa[1].n; ++i)
+			mem_aln2sam(opt, bns, &str, &s[1], aa[1].n, aa[1].a, i, &h[0]); // write read2 hits
 		s[1].sam = str.s;
 		if (strcmp(s[0].name, s[1].name) != 0) err_fatal(__func__, "paired reads have different names: \"%s\", \"%s\"\n", s[0].name, s[1].name);
 		// free
 		for (i = 0; i < 2; ++i) {
+			for (j = n_aa[i]; j < aa[i].n; ++j) free(aa[i].a[j].cigar); // -J records; h[i] and g[i] are freed below
+			free(aa[i].a);
 			free(h[i].cigar); free(g[i].cigar);
 			if (XA[i] == 0) continue;
 			for (j = 0; j < a[i].n; ++j) free(XA[i][j]);

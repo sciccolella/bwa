@@ -935,6 +935,7 @@ void mem_aln2sam(const mem_opt_t *opt, const bntseq_t *bns, kstring_t *str, bseq
 	if (m) { kputsn("\tMQ:i:", 6, str); kputw(m->mapq, str);}
 	if (p->score >= 0) { kputsn("\tAS:i:", 6, str); kputw(p->score, str); }
 	if (p->sub >= 0) { kputsn("\tXS:i:", 6, str); kputw(p->sub, str); }
+	if (p->n_tie > 0) { kputsn("\tXJ:i:", 6, str); kputw(p->n_tie, str); kputsn("\tXD:i:", 6, str); kputw(p->tie_diff, str); }
 	if (bwa_rg_id[0]) { kputsn("\tRG:Z:", 6, str); kputs(bwa_rg_id, str); }
 	if (!(p->flag & 0x100)) { // not multi-hit
 		for (i = 0; i < n; ++i)
@@ -1029,6 +1030,15 @@ void mem_reorder_primary5(int T, mem_alnreg_v *a)
 	}
 }
 
+// -J: whether hit k is a non-ALT secondary within the tie margin of its primary
+static inline int is_tie_hit(const mem_opt_t *opt, const mem_alnreg_v *a, int k)
+{
+	const mem_alnreg_t *p = &a->a[k];
+	if (p->is_alt || p->secondary < 0 || p->secondary >= INT_MAX) return 0;
+	return p->score >= opt->T && p->score >= a->a[p->secondary].score * opt->drop_ratio
+		&& a->a[p->secondary].score - p->score <= opt->tie_margin;
+}
+
 // TODO (future plan): group hits into a uint64_t[] array. This will be cleaner and more flexible
 void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, bseq1_t *s, mem_alnreg_v *a, int extra_flag, const mem_aln_t *m)
 {
@@ -1037,17 +1047,32 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 	kvec_t(mem_aln_t) aa;
 	int k, l;
 	char **XA = 0;
+	int *cnt = 0, *emitted = 0; // for -J: tie group size and emitted records, both indexed by the group's primary
 
-	if (!(opt->flag & MEM_F_ALL))
+	if (!(opt->flag & (MEM_F_ALL|MEM_F_TIES)))
 		XA = mem_gen_alt(opt, bns, pac, a, s->l_seq, s->seq);
+	if (opt->flag & MEM_F_TIES) {
+		cnt = calloc(a->n? a->n : 1, sizeof(int));
+		emitted = calloc(a->n? a->n : 1, sizeof(int));
+		for (k = 0; k < a->n; ++k) // group sizes; the primary counts itself
+			if (!a->a[k].is_alt && a->a[k].secondary < 0 && a->a[k].score >= opt->T) cnt[k] = 1;
+		for (k = 0; k < a->n; ++k)
+			if (is_tie_hit(opt, a, k)) ++cnt[a->a[k].secondary];
+	}
 	kv_init(aa);
 	str.l = str.m = 0; str.s = 0;
 	for (k = l = 0; k < a->n; ++k) {
 		mem_alnreg_t *p = &a->a[k];
 		mem_aln_t *q;
+		int tied = 0;
 		if (p->score < opt->T) continue;
-		if (p->secondary >= 0 && (p->is_alt || !(opt->flag&MEM_F_ALL))) continue;
-		if (p->secondary >= 0 && p->secondary < INT_MAX && p->score < a->a[p->secondary].score * opt->drop_ratio) continue;
+		if (cnt && is_tie_hit(opt, a, k)) { // -J: tied secondary; written unless the cap is reached (or -a is also on)
+			tied = (opt->max_tie_hits == 0 || emitted[p->secondary] < opt->max_tie_hits);
+			if (!tied && !(opt->flag&MEM_F_ALL)) continue;
+		} else {
+			if (p->secondary >= 0 && (p->is_alt || !(opt->flag&MEM_F_ALL))) continue;
+			if (p->secondary >= 0 && p->secondary < INT_MAX && p->score < a->a[p->secondary].score * opt->drop_ratio) continue;
+		}
 		q = kv_pushp(mem_aln_t, aa);
 		*q = mem_reg2aln(opt, bns, pac, s->l_seq, s->seq, p);
 		assert(q->rid >= 0); // this should not happen with the new code
@@ -1058,6 +1083,15 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 			q->flag |= (opt->flag&MEM_F_NO_MULTI)? 0x10000 : 0x800;
 		if (!(opt->flag & MEM_F_KEEP_SUPP_MAPQ) && l && !p->is_alt && q->mapq > aa.a[0].mapq)
 			q->mapq = aa.a[0].mapq; // lower mapq for supplementary mappings, unless -5 or -q is applied
+		if (cnt) {
+			if (!p->is_alt && p->secondary < 0) { // primary or supplementary: heads its own group
+				q->n_tie = cnt[k]; q->tie_diff = 0;
+				emitted[k] = 1;
+			} else if (tied) { // tied secondary
+				q->n_tie = cnt[p->secondary]; q->tie_diff = a->a[p->secondary].score - p->score;
+				++emitted[p->secondary];
+			}
+		}
 		++l;
 	}
 	if (aa.n == 0) { // no alignments good enough; then write an unaligned record
@@ -1072,6 +1106,7 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 		free(aa.a);
 	}
 	s->sam = str.s;
+	free(cnt); free(emitted);
 	if (XA) {
 		for (k = 0; k < a->n; ++k) free(XA[k]);
 		free(XA);

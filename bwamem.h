@@ -48,6 +48,7 @@ typedef struct __smem_i smem_i;
 #define MEM_F_PRIMARY5  0x800
 #define MEM_F_KEEP_SUPP_MAPQ 0x1000
 #define MEM_F_XB        0x2000
+#define MEM_F_TIES      0x4000
 
 typedef struct {
 	int a, b;               // match score and mismatch penalty
@@ -81,6 +82,7 @@ typedef struct {
 	int max_matesw;         // perform maximally max_matesw rounds of mate-SW for each end
 	int max_XA_hits, max_XA_hits_alt; // if there are max_hits or fewer, output them all
 	int8_t mat[25];         // scoring matrix; mat[0] == 0 if unset
+	int tie_margin, max_tie_hits; // -J: score margin for tied hits; max records per tie group (0 = unlimited)
 } mem_opt_t;
 
 typedef struct {
@@ -121,6 +123,7 @@ typedef struct { // This struct is only used for the convenience of API.
 	char *XA;        // alternative mappings
 
 	int score, sub, alt_sc;
+	int n_tie, tie_diff; // -J: hits in the tie group and best-minus-this score; n_tie==0 means no tie info (nothing is printed)
 } mem_aln_t;
 
 #ifdef __cplusplus

@@ -156,7 +156,7 @@ int main_mem(int argc, char *argv[])
 
 	aux.opt = opt = mem_opt_init();
 	memset(&opt0, 0, sizeof(mem_opt_t));
-	while ((c = getopt(argc, argv, "51qpaMCSPVYjuk:c:v:s:r:t:R:A:B:O:E:U:w:L:d:T:Q:D:m:I:N:o:f:W:x:G:h:y:K:X:H:F:z:")) >= 0) {
+	while ((c = getopt(argc, argv, "51qpaMCSPVYjuJ:k:c:v:s:r:t:R:A:B:O:E:U:w:L:d:T:Q:D:m:I:N:o:f:W:x:G:h:y:K:X:H:F:z:")) >= 0) {
 		if (c == 'k') opt->min_seed_len = atoi(optarg), opt0.min_seed_len = 1;
 		else if (c == '1') no_mt_io = 1;
 		else if (c == 'x') mode = optarg;
@@ -198,6 +198,17 @@ int main_mem(int argc, char *argv[])
 			opt->max_XA_hits = opt->max_XA_hits_alt = strtol(optarg, &p, 10);
 			if (*p != 0 && ispunct(*p) && isdigit(p[1]))
 				opt->max_XA_hits_alt = strtol(p+1, &p, 10);
+		}
+		else if (c == 'J') {
+			opt->flag |= MEM_F_TIES;
+			opt->tie_margin = strtol(optarg, &p, 10);
+			if (*p == ',' && p[1] != 0)
+				opt->max_tie_hits = strtol(p+1, &p, 10);
+			if (*p != 0 || optarg[0] == 0 || opt->tie_margin < 0 || opt->max_tie_hits < 0) {
+				fprintf(stderr, "[E::%s] -J: expected INT[,INT] with non-negative values\n", __func__);
+				free(opt);
+				return 1;
+			}
 		}
 		else if (c == 'z') opt->XA_drop_ratio = atof(optarg);
 		else if (c == 'Q') {
@@ -311,6 +322,8 @@ int main_mem(int argc, char *argv[])
 		fprintf(stderr, "       -z FLOAT      The fraction of the max score to use with -h [%f].\n", opt->XA_drop_ratio);
 		fprintf(stderr, "                     specify the mean, standard deviation (10%% of the mean if absent), max\n");
 		fprintf(stderr, "       -a            output all alignments for SE or unpaired PE\n");
+		fprintf(stderr, "       -J INT[,INT]  output secondary hits scoring within INT of the best as tied (tags XJ/XD); 2nd INT caps records per hit [0=no cap]; consider raising -c for repeats\n");
+		fprintf(stderr, "                     XJ=hits in the tie group; XD=primary score minus this score (can be negative for paired-end)\n");
 		fprintf(stderr, "       -C            append FASTA/FASTQ comment to SAM output\n");
 		fprintf(stderr, "       -V            output the reference FASTA header in the XR tag\n");
 		fprintf(stderr, "       -Y            use soft clipping for supplementary alignments\n");
