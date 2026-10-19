@@ -1,3 +1,34 @@
+> [!Note]
+> **About this fork.** This is a fork of [lh3/bwa](https://github.com/lh3/bwa)
+> that adds one option to `bwa mem` for reporting all (near-)tied alignments.
+> Without `-J`, the output is byte-identical to upstream (except the `@PG` line).
+>
+> **New option: `-J INT[,INT]`** (`margin[,cap]`)
+>
+> - `margin`: a secondary hit is *tied* if its group's best score minus its own
+>   score is at most `margin`. `-J 0` reports exact ties only.
+> - `cap` (optional, default 0 = unlimited): maximum records written per tie
+>   group, primary included.
+> - Tied secondaries are written as separate records with flag 0x100, MAPQ 0,
+>   `SEQ`/`QUAL` set to `*` and no `XS`.
+> - Every non-ALT record in a tie group carries two new tags:
+>   - `XJ:i:N`: number of hits in the group within the margin, primary included,
+>     counted before the cap. A unique hit has `XJ:i:1`; `XJ` larger than the
+>     number of records written means the cap truncated the group.
+>   - `XD:i:d`: reported primary score minus this record's `AS`. It is 0 on the
+>     primary and can be negative in paired-end mode.
+> - Non-tied secondaries are not written unless `-a` is also given. With
+>   `-a -J`, all secondaries are written and only the tied ones carry `XJ`/`XD`.
+> - `XA` is not generated when `-J` is on (same as with `-a`).
+> - Paired-end: each end reports its own ties, and all of an end's records use
+>   the other end's reported primary as mate. Pair-level ties are not reported.
+> - ALT contigs: ties are computed among primary-assembly hits only; ALT records
+>   are written as before, without the new tags.
+> - `-J` applies to `bwa mem` only, not to `bwa fastmap`.
+>
+> Example: `bwa mem -J 0 ref.fa reads.fq | samtools view -e '[XJ]>1'` keeps the
+> records of reads with exact ties. Details: [`dev/all-ties/CHANGELOG.md`](dev/all-ties/CHANGELOG.md).
+
 [![Build Status](https://github.com/lh3/bwa/actions/workflows/ci.yaml/badge.svg)](https://github.com/lh3/bwa/actions)
 [![SourceForge Downloads](https://img.shields.io/sourceforge/dt/bio-bwa.svg?label=SF%20downloads)](https://sourceforge.net/projects/bio-bwa/files/?source=navbar)
 [![GitHub Downloads](https://img.shields.io/github/downloads/lh3/bwa/total.svg?style=flat&label=GitHub%20downloads)](https://github.com/lh3/bwa/releases)
