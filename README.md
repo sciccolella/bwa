@@ -3,12 +3,22 @@
 > that adds one option to `bwa mem` for reporting all (near-)tied alignments.
 > Without `-J`, the output is byte-identical to upstream (except the `@PG` line).
 >
-> **New option: `-J INT[,INT]`** (`margin[,cap]`)
+> **New option: `-J INT[,INT[,INT]]`** (`margin[,cap[,floor]]`)
 >
 > - `margin`: a secondary hit is *tied* if its group's best score minus its own
 >   score is at most `margin`. `-J 0` reports exact ties only.
 > - `cap` (optional, default 0 = unlimited): maximum records written per tie
->   group, primary included.
+>   tier, primary included.
+> - `floor` (optional, default 0 = best tier only): also report *lower* tie
+>   tiers. Secondaries scoring below the best tie group, down to the group's
+>   primary score minus `floor`, are clustered into tiers: each tier starts at its
+>   own best score and takes hits within `margin` of it. Tiers with at least two
+>   hits are written (unique worse hits stay hidden). With `floor` > 0, records
+>   also carry `XT:i:k`, the tier number (0 = best tier; a skipped singleton tier
+>   still uses a number). `XJ` is then the size of the record's own tier and `XD`
+>   stays relative to the primary. Hits below `-D` (0.5) times the best score are
+>   never reported, so lower `-D` for deep floors (chains weaker than `-D` are
+>   also dropped upstream of this logic).
 > - Tied secondaries are written as separate records with flag 0x100, MAPQ 0,
 >   `SEQ`/`QUAL` set to `*` and no `XS`.
 > - Every non-ALT record in a tie group carries two new tags:
@@ -27,7 +37,7 @@
 > - `-J` applies to `bwa mem` only, not to `bwa fastmap`.
 >
 > Example: `bwa mem -J 0 ref.fa reads.fq | samtools view -e '[XJ]>1'` keeps the
-> records of reads with exact ties. Details: [`dev/all-ties/CHANGELOG.md`](dev/all-ties/CHANGELOG.md).
+> records of reads with exact ties. Details: [`dev/all-ties/CHANGELOG.md`](dev/all-ties/CHANGELOG.md), [`dev/all-ties/CHANGELOG-tiers.md`](dev/all-ties/CHANGELOG-tiers.md).
 
 [![Build Status](https://github.com/lh3/bwa/actions/workflows/ci.yaml/badge.svg)](https://github.com/lh3/bwa/actions)
 [![SourceForge Downloads](https://img.shields.io/sourceforge/dt/bio-bwa.svg?label=SF%20downloads)](https://sourceforge.net/projects/bio-bwa/files/?source=navbar)

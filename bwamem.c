@@ -935,7 +935,7 @@ void mem_aln2sam(const mem_opt_t *opt, const bntseq_t *bns, kstring_t *str, bseq
 	if (m) { kputsn("\tMQ:i:", 6, str); kputw(m->mapq, str);}
 	if (p->score >= 0) { kputsn("\tAS:i:", 6, str); kputw(p->score, str); }
 	if (p->sub >= 0) { kputsn("\tXS:i:", 6, str); kputw(p->sub, str); }
-	if (p->n_tie > 0) { kputsn("\tXJ:i:", 6, str); kputw(p->n_tie, str); kputsn("\tXD:i:", 6, str); kputw(p->tie_diff, str); }
+	if (p->n_tie > 0) { kputsn("\tXJ:i:", 6, str); kputw(p->n_tie, str); kputsn("\tXD:i:", 6, str); kputw(p->tie_diff, str); if (opt->tie_floor > 0) { kputsn("\tXT:i:", 6, str); kputw(p->tier, str); } }
 	if (bwa_rg_id[0]) { kputsn("\tRG:Z:", 6, str); kputs(bwa_rg_id, str); }
 	if (!(p->flag & 0x100)) { // not multi-hit
 		for (i = 0; i < n; ++i)
@@ -1030,13 +1030,44 @@ void mem_reorder_primary5(int T, mem_alnreg_v *a)
 	}
 }
 
-// -J: whether hit k is a non-ALT secondary within the tie margin of its primary
-static inline int is_tie_hit(const mem_opt_t *opt, const mem_alnreg_v *a, int k)
+// -J: cluster the candidate hits idx[0..n) of one group (all non-ALT, score >= T, members of the group rooted at a hit scoring `root`)
+// into tie tiers. Tier 0 holds hits with root-score <= tie_margin (this includes hits above root); the others, in descending score order,
+// form lower tiers anchored at their own best score (no chaining), numbered 1,2,... (singleton tiers count). Hits failing the -D rule or
+// lying more than max(tie_margin, tie_floor) below root, and members of lower tiers with fewer than 2 hits, get tier -1.
+// Outputs, parallel to idx (which is sorted by score, descending, in place): tier[i]; tsize[i] = hits in the tier (tier 0 counts the root);
+// thead[i] = hit index of the first member of a lower tier (-1 for tier 0), usable as the key of a per-tier counter.
+// Returns the size of tier 0 including the root.
+int mem_tie_tiers(const mem_opt_t *opt, int root, int n, int *idx, const mem_alnreg_t *a, int *tier, int *tsize, int *thead)
 {
-	const mem_alnreg_t *p = &a->a[k];
-	if (p->is_alt || p->secondary < 0 || p->secondary >= INT_MAX) return 0;
-	return p->score >= opt->T && p->score >= a->a[p->secondary].score * opt->drop_ratio
-		&& a->a[p->secondary].score - p->score <= opt->tie_margin;
+	int i, j, t, cur = 0, best = 0, head = 0, n0 = 1;
+	int lim = opt->tie_margin > opt->tie_floor? opt->tie_margin : opt->tie_floor;
+	for (i = 1; i < n; ++i) { // stable insertion sort; the input is normally already sorted
+		t = idx[i];
+		for (j = i - 1; j >= 0 && a[idx[j]].score < a[t].score; --j) idx[j+1] = idx[j];
+		idx[j+1] = t;
+	}
+	for (i = 0; i < n; ++i) {
+		int sc = a[idx[i]].score;
+		tier[i] = -1; tsize[i] = 0; thead[i] = -1;
+		if (!(sc >= root * opt->drop_ratio) || root - sc > lim) continue;
+		if (root - sc <= opt->tie_margin) { tier[i] = 0; ++n0; }
+		else {
+			if (cur == 0 || best - sc > opt->tie_margin) ++cur, best = sc, head = i;
+			tier[i] = cur; thead[i] = head; ++tsize[head];
+		}
+	}
+	for (i = 0; i < n; ++i) {
+		if (tier[i] == 0) tsize[i] = n0;
+		else if (tier[i] > 0) {
+			int h = thead[i];
+			tsize[i] = tsize[h];
+			if (tsize[i] < 2) tier[i] = -1;
+		}
+	}
+	for (i = 0; i < n; ++i) // thead[] holds positions so far; make it hit indices. tsize[] of heads is final, so do this last
+		if (tier[i] > 0) thead[i] = idx[thead[i]];
+		else thead[i] = -1;
+	return n0;
 }
 
 // TODO (future plan): group hits into a uint64_t[] array. This will be cleaner and more flexible
@@ -1047,17 +1078,28 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 	kvec_t(mem_aln_t) aa;
 	int k, l;
 	char **XA = 0;
-	int *cnt = 0, *emitted = 0; // for -J: tie group size and emitted records, both indexed by the group's primary
+	int *tier = 0, *nt = 0, *key = 0, *emitted = 0; // for -J: per hit, its tie tier (-1 = none), tier size, counter key (tier 0: the primary; else the tier's first hit); emitted records per key
 
 	if (!(opt->flag & (MEM_F_ALL|MEM_F_TIES)))
 		XA = mem_gen_alt(opt, bns, pac, a, s->l_seq, s->seq);
 	if (opt->flag & MEM_F_TIES) {
-		cnt = calloc(a->n? a->n : 1, sizeof(int));
-		emitted = calloc(a->n? a->n : 1, sizeof(int));
-		for (k = 0; k < a->n; ++k) // group sizes; the primary counts itself
-			if (!a->a[k].is_alt && a->a[k].secondary < 0 && a->a[k].score >= opt->T) cnt[k] = 1;
-		for (k = 0; k < a->n; ++k)
-			if (is_tie_hit(opt, a, k)) ++cnt[a->a[k].secondary];
+		int n = a->n? a->n : 1, *idx, *ti, *ts, *th, c, r;
+		tier = malloc(n * sizeof(int)); nt = calloc(n, sizeof(int)); key = calloc(n, sizeof(int)); emitted = calloc(n, sizeof(int));
+		idx = malloc(n * sizeof(int)); ti = malloc(n * sizeof(int)); ts = malloc(n * sizeof(int)); th = malloc(n * sizeof(int));
+		for (k = 0; k < n; ++k) tier[k] = -1;
+		for (r = 0; r < a->n; ++r) { // each non-ALT primary roots a group; its secondaries are clustered into tiers
+			if (a->a[r].is_alt || a->a[r].secondary >= 0 || a->a[r].score < opt->T) continue;
+			for (k = c = 0; k < a->n; ++k) {
+				const mem_alnreg_t *p = &a->a[k];
+				if (!p->is_alt && p->secondary == r && p->score >= opt->T) idx[c++] = k;
+			}
+			tier[r] = 0; key[r] = r;
+			nt[r] = mem_tie_tiers(opt, a->a[r].score, c, idx, a->a, ti, ts, th);
+			for (k = 0; k < c; ++k) {
+				tier[idx[k]] = ti[k]; nt[idx[k]] = ts[k]; key[idx[k]] = th[k] < 0? r : th[k];
+			}
+		}
+		free(idx); free(ti); free(ts); free(th);
 	}
 	kv_init(aa);
 	str.l = str.m = 0; str.s = 0;
@@ -1066,8 +1108,8 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 		mem_aln_t *q;
 		int tied = 0;
 		if (p->score < opt->T) continue;
-		if (cnt && is_tie_hit(opt, a, k)) { // -J: tied secondary; written unless the cap is reached (or -a is also on)
-			tied = (opt->max_tie_hits == 0 || emitted[p->secondary] < opt->max_tie_hits);
+		if (tier && p->secondary >= 0 && tier[k] >= 0) { // -J: tied secondary; written unless the cap is reached (or -a is also on)
+			tied = (opt->max_tie_hits == 0 || emitted[key[k]] < opt->max_tie_hits);
 			if (!tied && !(opt->flag&MEM_F_ALL)) continue;
 		} else {
 			if (p->secondary >= 0 && (p->is_alt || !(opt->flag&MEM_F_ALL))) continue;
@@ -1083,13 +1125,13 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 			q->flag |= (opt->flag&MEM_F_NO_MULTI)? 0x10000 : 0x800;
 		if (!(opt->flag & MEM_F_KEEP_SUPP_MAPQ) && l && !p->is_alt && q->mapq > aa.a[0].mapq)
 			q->mapq = aa.a[0].mapq; // lower mapq for supplementary mappings, unless -5 or -q is applied
-		if (cnt) {
+		if (tier) {
 			if (!p->is_alt && p->secondary < 0) { // primary or supplementary: heads its own group
-				q->n_tie = cnt[k]; q->tie_diff = 0;
+				q->n_tie = nt[k]; q->tie_diff = 0; q->tier = 0;
 				emitted[k] = 1;
 			} else if (tied) { // tied secondary
-				q->n_tie = cnt[p->secondary]; q->tie_diff = a->a[p->secondary].score - p->score;
-				++emitted[p->secondary];
+				q->n_tie = nt[k]; q->tie_diff = a->a[p->secondary].score - p->score; q->tier = tier[k];
+				++emitted[key[k]];
 			}
 		}
 		++l;
@@ -1106,7 +1148,7 @@ void mem_reg2sam(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, 
 		free(aa.a);
 	}
 	s->sam = str.s;
-	free(cnt); free(emitted);
+	free(tier); free(nt); free(key); free(emitted);
 	if (XA) {
 		for (k = 0; k < a->n; ++k) free(XA[k]);
 		free(XA);

@@ -273,14 +273,8 @@ void mem_reorder_primary5(int T, mem_alnreg_v *a);
 
 #define raw_mapq(diff, a) ((int)(6.02 * (diff) / (a) + .499))
 
-// -J, paired branch: whether hit j is tied with the reported hit z of the same end. z must root its secondary_all group.
-// The margin is one-sided: group members scoring higher than z (z was chosen for pairing) are always tied.
-static inline int is_pe_tie(const mem_opt_t *opt, const mem_alnreg_v *a, int z, int j)
-{
-	const mem_alnreg_t *p = &a->a[j], *r = &a->a[z];
-	if (j == z || p->secondary_all != z || p->is_alt || p->score < opt->T) return 0;
-	return p->score >= r->score * opt->drop_ratio && r->score - p->score <= opt->tie_margin;
-}
+// -J: clusters a group's hits into tie tiers; see bwamem.c
+int mem_tie_tiers(const mem_opt_t *opt, int root, int n, int *idx, const mem_alnreg_t *a, int *tier, int *tsize, int *thead);
 
 int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, const mem_pestat_t pes[4], uint64_t id, bseq1_t s[2], mem_alnreg_v a[2])
 {
@@ -392,26 +386,36 @@ int mem_sam_pe(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, co
 		if (opt->flag & MEM_F_TIES) { // -J: append each end's tied secondaries; all records of an end use the other end's primary as mate
 			for (i = 0; i < 2; ++i) {
 				const mem_alnreg_t *r = &a[i].a[z[i]];
-				int n_tie = 1, n_out = 1; // the reported hit counts itself, also toward the cap
+				int n_tie = 1; // the reported hit counts itself, also toward the cap
 				if (h[i].rid < 0 || h[i].is_alt) continue;
 				if (r->secondary_all < 0) { // z[i] roots its group (re-rooted above if it was an SE secondary); if its parent is ALT, report it alone
-					for (j = 0; j < a[i].n; ++j)
-						if (is_pe_tie(opt, &a[i], z[i], j)) ++n_tie;
-					for (j = 0; j < a[i].n; ++j) { // non-ALT hits are in descending score order, so the cap keeps the best
+					// The margin is one-sided: group members scoring higher than z[i] (z[i] was chosen for pairing) are always in tier 0.
+					int n = a[i].n, c = 0, *idx = malloc(n * 5 * sizeof(int)), *ti = idx + n, *ts = ti + n, *th = ts + n, *emitted = th + n;
+					int *tr = malloc(n * 3 * sizeof(int)), *nt = tr + n, *ky = nt + n;
+					for (j = 0; j < n; ++j) {
+						const mem_alnreg_t *p = &a[i].a[j];
+						tr[j] = -1; emitted[j] = 0;
+						if (j != z[i] && p->secondary_all == z[i] && !p->is_alt && p->score >= opt->T) idx[c++] = j;
+					}
+					n_tie = mem_tie_tiers(opt, r->score, c, idx, a[i].a, ti, ts, th);
+					for (j = 0; j < c; ++j) tr[idx[j]] = ti[j], nt[idx[j]] = ts[j], ky[idx[j]] = th[j] < 0? z[i] : th[j];
+					emitted[z[i]] = 1;
+					for (j = 0; j < n; ++j) { // non-ALT hits are in descending score order, so the cap keeps the best
 						const mem_alnreg_t *p = &a[i].a[j];
 						mem_aln_t *t;
 						int tied;
 						if (j == z[i] || p->secondary_all != z[i] || p->is_alt || p->score < opt->T) continue;
-						tied = is_pe_tie(opt, &a[i], z[i], j) && (opt->max_tie_hits == 0 || n_out < opt->max_tie_hits);
+						tied = tr[j] >= 0 && (opt->max_tie_hits == 0 || emitted[ky[j]] < opt->max_tie_hits);
 						if (!tied && !((opt->flag & MEM_F_ALL) && p->score >= r->score * opt->drop_ratio)) continue; // with -a, also write the other group members, untagged
 						t = kv_pushp(mem_aln_t, aa[i]);
 						*t = mem_reg2aln(opt, bns, pac, s[i].l_seq, s[i].seq, p);
 						t->flag |= 0x100 | 0x40<<i | extra_flag; // forced: the old SE parent has secondary < 0
 						t->mapq = 0; t->sub = -1; t->XA = 0;
-						if (tied) t->n_tie = n_tie, t->tie_diff = r->score - p->score, ++n_out; // tie_diff < 0 for hits scoring above z[i]
+						if (tied) t->n_tie = nt[j], t->tie_diff = r->score - p->score, t->tier = tr[j], ++emitted[ky[j]]; // tie_diff < 0 for hits scoring above z[i]
 					}
+					free(idx); free(tr);
 				}
-				aa[i].a[0].n_tie = n_tie, aa[i].a[0].tie_diff = 0;
+				aa[i].a[0].n_tie = n_tie, aa[i].a[0].tie_diff = 0, aa[i].a[0].tier = 0;
 			}
 		}
 		for (i = 0; i < aa[0].n; ++i)

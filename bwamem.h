@@ -83,6 +83,7 @@ typedef struct {
 	int max_XA_hits, max_XA_hits_alt; // if there are max_hits or fewer, output them all
 	int8_t mat[25];         // scoring matrix; mat[0] == 0 if unset
 	int tie_margin, max_tie_hits; // -J: score margin for tied hits; max records per tie group (0 = unlimited)
+	int tie_floor;          // -J: also report lower tie tiers down to best-tie_floor (0 = best tier only)
 } mem_opt_t;
 
 typedef struct {
@@ -123,7 +124,8 @@ typedef struct { // This struct is only used for the convenience of API.
 	char *XA;        // alternative mappings
 
 	int score, sub, alt_sc;
-	int n_tie, tie_diff; // -J: hits in the tie group and best-minus-this score; n_tie==0 means no tie info (nothing is printed)
+	int n_tie, tie_diff; // -J: hits in the tie tier and best-minus-this score; n_tie==0 means no tie info (nothing is printed)
+	int tier;            // -J with a floor: tier number, 0 = best tier
 } mem_aln_t;
 
 #ifdef __cplusplus
