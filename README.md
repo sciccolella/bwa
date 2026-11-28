@@ -21,7 +21,7 @@
 >   also dropped upstream of this logic).
 > - Tied secondaries are written as separate records with flag 0x100, MAPQ 0,
 >   `SEQ`/`QUAL` set to `*` and no `XS`.
-> - Every non-ALT record in a tie group carries two new tags:
+> - Every non-ALT record in a tie group carries two new tags (plus `XT` when `floor` > 0, see above):
 >   - `XJ:i:N`: number of hits in the group within the margin, primary included,
 >     counted before the cap. A unique hit has `XJ:i:1`; `XJ` larger than the
 >     number of records written means the cap truncated the group.
@@ -36,8 +36,29 @@
 >   are written as before, without the new tags.
 > - `-J` applies to `bwa mem` only, not to `bwa fastmap`.
 >
-> Example: `bwa mem -J 0 ref.fa reads.fq | samtools view -e '[XJ]>1'` keeps the
-> records of reads with exact ties. Details: [`dev/all-ties/CHANGELOG.md`](dev/all-ties/CHANGELOG.md), [`dev/all-ties/CHANGELOG-tiers.md`](dev/all-ties/CHANGELOG-tiers.md).
+> **How to run**
+>
+> Build and index as usual (`make`, `./bwa index ref.fa`), then:
+>
+> ```sh
+> # secondaries tied with the best hit (exact ties; no lower tiers)
+> bwa mem -J 0 ref.fa reads.fq > out.sam
+> # keep only reads with exact ties: tier 0 has more than one hit
+> bwa mem -J 0 ref.fa reads.fq | samtools view -e '[XJ]>1'
+> # also report lower tie tiers: hits up to 20 below the primary, grouped by score.
+> # -D 0.1 lets weaker chains reach the tier logic (default -D 0.5 drops them early)
+> bwa mem -D 0.1 -J 0,0,20 ref.fa reads.fq > out.sam
+> # only the records of lower tiers (XT >= 1)
+> bwa mem -D 0.1 -J 0,0,20 ref.fa reads.fq | samtools view -e '[XT]>=1'
+> # tolerate 5 score points inside a tier, at most 3 records per tier, floor 30
+> bwa mem -D 0.1 -J 5,3,30 ref.fa reads.fq > out.sam
+> ```
+>
+> Example: with a unique best hit (AS 150) and two copies at AS 135, `-J 0` writes
+> only the primary (`XJ:i:1`). `-J 0,0,15 -D 0.1` also writes the two copies,
+> each with `XJ:i:2 XD:i:15 XT:i:1`. For high-copy repeats consider raising `-c`.
+>
+> Details: [`dev/all-ties/CHANGELOG.md`](dev/all-ties/CHANGELOG.md), [`dev/all-ties/CHANGELOG-tiers.md`](dev/all-ties/CHANGELOG-tiers.md).
 
 [![Build Status](https://github.com/lh3/bwa/actions/workflows/ci.yaml/badge.svg)](https://github.com/lh3/bwa/actions)
 [![SourceForge Downloads](https://img.shields.io/sourceforge/dt/bio-bwa.svg?label=SF%20downloads)](https://sourceforge.net/projects/bio-bwa/files/?source=navbar)
