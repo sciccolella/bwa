@@ -460,7 +460,8 @@ int mem_patch_reg(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac,
 	return score;
 }
 
-int mem_sort_dedup_patch(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, uint8_t *query, int n, mem_alnreg_t *a)
+// l_query is only used under -Z, to prefer a full-length hit over a redundant partial one; 0 if all hits are already full-length
+int mem_sort_dedup_patch(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, uint8_t *query, int l_query, int n, mem_alnreg_t *a)
 {
 	int m, i, j;
 	if (n <= 1) return n;
@@ -479,7 +480,12 @@ int mem_sort_dedup_patch(const mem_opt_t *opt, const bntseq_t *bns, const uint8_
 			mr = q->re - q->rb < p->re - p->rb? q->re - q->rb : p->re - p->rb; // min ref len in alignment
 			mq = q->qe - q->qb < p->qe - p->qb? q->qe - q->qb : p->qe - p->qb; // min qry len in alignment
 			if (or > opt->mask_level_redun * mr && oq > opt->mask_level_redun * mq) { // one of the hits is redundant
-				if (p->score < q->score) {
+				int drop_p = p->score < q->score;
+				if (opt->flag & MEM_F_NOCLIP) {
+					int full_p = p->qb == 0 && p->qe == l_query, full_q = q->qb == 0 && q->qe == l_query;
+					if (full_p != full_q) drop_p = full_q;
+				}
+				if (drop_p) {
 					p->qe = p->qb;
 					break;
 				} else q->qe = q->qb;
@@ -658,6 +664,7 @@ static inline int cal_max_gap(const mem_opt_t *opt, int qlen)
 void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, int l_query, const uint8_t *query, const mem_chain_t *c, mem_alnreg_v *av)
 {
 	int i, k, rid, max_off[2], aw[2]; // aw: actual bandwidth used in extension
+	int noclip = !!(opt->flag & MEM_F_NOCLIP);
 	int64_t l_pac = bns->l_pac, rmax[2], tmp, max = 0;
 	const mem_seed_t *s;
 	uint8_t *rseq = 0;
@@ -740,7 +747,7 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 		if (bwa_verbose >= 4) err_printf("** ---> Extending from seed(%d) [%ld;%ld,%ld] @ %s <---\n", k, (long)s->len, (long)s->qbeg, (long)s->rbeg, bns->anns[c->rid].name);
 		if (s->qbeg) { // left extension
 			uint8_t *rs, *qs;
-			int qle, tle, gtle, gscore;
+			int qle, tle, gtle, gscore, prev_g = -1;
 			qs = malloc(s->qbeg);
 			for (i = 0; i < s->qbeg; ++i) qs[i] = query[s->qbeg - 1 - i];
 			tmp = s->rbeg - rmax[0];
@@ -756,10 +763,13 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 				}
 				a->score = ksw_extend2(s->qbeg, qs, tmp, rs, 5, opt->mat, opt->o_del, opt->e_del, opt->o_ins, opt->e_ins, aw[0], opt->pen_clip5, opt->zdrop, s->len * opt->a, &qle, &tle, &gtle, &gscore, &max_off[0]);
 				if (bwa_verbose >= 4) { printf("*** Left extension: prev_score=%d; score=%d; bandwidth=%d; max_off_diagonal_dist=%d\n", prev, a->score, aw[0], max_off[0]); fflush(stdout); }
-				if (a->score == prev || max_off[0] < (aw[0]>>1) + (aw[0]>>2)) break;
+				if (noclip) { // -Z: always try the wider band, the to-end path may need it
+					if (i > 0 && gscore == prev_g && a->score == prev) { aw[0] = opt->w; break; } // the wider band changed nothing
+					prev_g = gscore;
+				} else if (a->score == prev || max_off[0] < (aw[0]>>1) + (aw[0]>>2)) break;
 			}
-			// check whether we prefer to reach the end of the query
-			if (gscore <= 0 || gscore <= a->score - opt->pen_clip5) { // local extension
+			// check whether we prefer to reach the end of the query; -Z always does when it can
+			if (gscore <= 0 || (!noclip && gscore <= a->score - opt->pen_clip5)) { // local extension
 				a->qb = s->qbeg - qle, a->rb = s->rbeg - tle;
 				a->truesc = a->score;
 			} else { // to-end extension
@@ -770,7 +780,7 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 		} else a->score = a->truesc = s->len * opt->a, a->qb = 0, a->rb = s->rbeg;
 
 		if (s->qbeg + s->len != l_query) { // right extension
-			int qle, tle, qe, re, gtle, gscore, sc0 = a->score;
+			int qle, tle, qe, re, gtle, gscore, prev_g = -1, sc0 = a->score;
 			qe = s->qbeg + s->len;
 			re = s->rbeg + s->len - rmax[0];
 			assert(re >= 0);
@@ -784,10 +794,13 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 				}
 				a->score = ksw_extend2(l_query - qe, query + qe, rmax[1] - rmax[0] - re, rseq + re, 5, opt->mat, opt->o_del, opt->e_del, opt->o_ins, opt->e_ins, aw[1], opt->pen_clip3, opt->zdrop, sc0, &qle, &tle, &gtle, &gscore, &max_off[1]);
 				if (bwa_verbose >= 4) { printf("*** Right extension: prev_score=%d; score=%d; bandwidth=%d; max_off_diagonal_dist=%d\n", prev, a->score, aw[1], max_off[1]); fflush(stdout); }
-				if (a->score == prev || max_off[1] < (aw[1]>>1) + (aw[1]>>2)) break;
+				if (noclip) {
+					if (i > 0 && gscore == prev_g && a->score == prev) { aw[1] = opt->w; break; } // the wider band changed nothing
+					prev_g = gscore;
+				} else if (a->score == prev || max_off[1] < (aw[1]>>1) + (aw[1]>>2)) break;
 			}
 			// similar to the above
-			if (gscore <= 0 || gscore <= a->score - opt->pen_clip3) { // local extension
+			if (gscore <= 0 || (!noclip && gscore <= a->score - opt->pen_clip3)) { // local extension
 				a->qe = qe + qle, a->re = rmax[0] + re + tle;
 				a->truesc += a->score - sc0;
 			} else { // to-end extension
@@ -795,6 +808,10 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 				a->truesc += gscore - sc0;
 			}
 		} else a->qe = l_query, a->re = s->rbeg + s->len;
+		if (noclip) { // -Z: report the score of the path that reaches the ends, on both sides
+			a->score = a->truesc;
+			if (a->score <= 0) { --av->n; continue; }
+		}
 		if (bwa_verbose >= 4) printf("*** Added alignment region: [%d,%d) <=> [%ld,%ld); score=%d; {left,right}_bandwidth={%d,%d}\n", a->qb, a->qe, (long)a->rb, (long)a->re, a->score, aw[0], aw[1]);
 
 		// compute seedcov
@@ -809,6 +826,46 @@ void mem_chain2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac
 		a->frac_rep = c->frac_rep;
 	}
 	free(srt); free(rseq);
+}
+
+// -Z: extend a local hit (e.g. from mate rescue) to both ends of the query, keeping its core. Returns 0 if an end cannot be reached.
+int mem_reg_to_ends(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *pac, int l_query, const uint8_t *query, mem_alnreg_t *a)
+{
+	int i, rid, qle, tle, gtle, gscore, max_off, tlen, sc0 = a->score, score = a->score, ok = 0;
+	int tail5 = a->qb, tail3 = l_query - a->qe;
+	int64_t beg, end;
+	uint8_t *rseq, *rs, *qs;
+
+	if (tail5 == 0 && tail3 == 0) return 1;
+	beg = a->rb - (tail5 + cal_max_gap(opt, tail5));
+	end = a->re + (tail3 + cal_max_gap(opt, tail3));
+	beg = beg > 0? beg : 0;
+	end = end < bns->l_pac<<1? end : bns->l_pac<<1;
+	rseq = bns_fetch_seq(bns, pac, &beg, a->rb, &end, &rid);
+	if (rid != a->rid) goto done;
+	if (tail5) { // left extension on the reversed sequences
+		tlen = a->rb - beg;
+		qs = malloc(tail5);
+		for (i = 0; i < tail5; ++i) qs[i] = query[tail5 - 1 - i];
+		rs = malloc(tlen? tlen : 1);
+		for (i = 0; i < tlen; ++i) rs[i] = rseq[tlen - 1 - i];
+		ksw_extend2(tail5, qs, tlen, rs, 5, opt->mat, opt->o_del, opt->e_del, opt->o_ins, opt->e_ins, opt->w<<1, opt->pen_clip5, opt->zdrop, sc0, &qle, &tle, &gtle, &gscore, &max_off);
+		free(qs); free(rs);
+		if (gscore <= 0) goto done;
+		score += gscore - sc0;
+		a->qb = 0, a->rb -= gtle;
+	}
+	if (tail3) { // right extension
+		tlen = end - a->re;
+		ksw_extend2(tail3, query + a->qe, tlen, rseq + (a->re - beg), 5, opt->mat, opt->o_del, opt->e_del, opt->o_ins, opt->e_ins, opt->w<<1, opt->pen_clip3, opt->zdrop, sc0, &qle, &tle, &gtle, &gscore, &max_off);
+		if (gscore <= 0) goto done;
+		score += gscore - sc0;
+		a->qe = l_query, a->re += gtle;
+	}
+	if (score > 0) a->score = a->truesc = score, a->w = opt->w, ok = 1;
+done:
+	free(rseq);
+	return ok;
 }
 
 /*****************************
@@ -1177,7 +1234,13 @@ mem_alnreg_v mem_align1_core(const mem_opt_t *opt, const bwt_t *bwt, const bntse
 		free(chn.a[i].seeds);
 	}
 	free(chn.a);
-	regs.n = mem_sort_dedup_patch(opt, bns, pac, (uint8_t*)seq, regs.n, regs.a);
+	regs.n = mem_sort_dedup_patch(opt, bns, pac, (uint8_t*)seq, l_seq, regs.n, regs.a);
+	if (opt->flag & MEM_F_NOCLIP) { // -Z: drop partial hits, only now that they had a chance to be patched together
+		int m; // also keep the guarantee that no hit scores below a minimal seed, which local alignment gave for free
+		for (i = m = 0; i < regs.n; ++i)
+			if (regs.a[i].qb == 0 && regs.a[i].qe == l_seq && regs.a[i].score >= opt->min_seed_len * opt->a) regs.a[m++] = regs.a[i];
+		regs.n = m;
+	}
 	if (bwa_verbose >= 4) {
 		err_printf("* %ld chains remain after removing duplicated chains\n", regs.n);
 		for (i = 0; i < regs.n; ++i) {
@@ -1207,6 +1270,7 @@ mem_aln_t mem_reg2aln(const mem_opt_t *opt, const bntseq_t *bns, const uint8_t *
 	}
 	qb = ar->qb, qe = ar->qe;
 	rb = ar->rb, re = ar->re;
+	assert(!(opt->flag & MEM_F_NOCLIP) || (qb == 0 && qe == l_query)); // -Z: the clipping below must never happen
 	query = malloc(l_query);
 	for (i = 0; i < l_query; ++i) // convert to the nt4 encoding
 		query[i] = query_[i] < 5? query_[i] : nst_nt4_table[(int)query_[i]];

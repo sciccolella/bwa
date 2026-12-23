@@ -1,7 +1,8 @@
 > [!Note]
 > **About this fork.** This is a fork of [lh3/bwa](https://github.com/lh3/bwa)
-> that adds one option to `bwa mem` for reporting all (near-)tied alignments.
-> Without `-J`, the output is byte-identical to upstream (except the `@PG` line).
+> that adds two options to `bwa mem`: `-J` for reporting all (near-)tied
+> alignments and `-Z` for turning clipping off. Without them, the output is
+> byte-identical to upstream (except the `@PG` line).
 >
 > **New option: `-J INT[,INT[,INT]]`** (`margin[,cap[,floor]]`)
 >
@@ -35,6 +36,18 @@
 > - ALT contigs: ties are computed among primary-assembly hits only; ALT records
 >   are written as before, without the new tags.
 > - `-J` applies to `bwa mem` only, not to `bwa fastmap`.
+>
+> **New option: `-Z`** (never clip)
+>
+> - No CIGAR contains `S` or `H`, including those in `SA`, `XA`, `XB` and `MC`.
+>   A read with no alignment over its full length is unmapped.
+> - `AS` is the end-to-end score (mismatches and gaps at the read ends count),
+>   and `-T`, MAPQ and `-J` use it. `-L` no longer decides between clipping and
+>   extending. Hits scoring below `-k` × `-A` (19) are dropped.
+> - Split (chimeric) alignments are not produced, so chimeric reads, reads with
+>   adapters and many long reads end up unmapped or with a much lower score.
+> - A read hanging over a contig end gets leading or trailing `I`, or is
+>   unmapped (always when no reference base is left to align against).
 >
 > **How to run**
 >

@@ -49,6 +49,7 @@ typedef struct __smem_i smem_i;
 #define MEM_F_KEEP_SUPP_MAPQ 0x1000
 #define MEM_F_XB        0x2000
 #define MEM_F_TIES      0x4000
+#define MEM_F_NOCLIP    0x8000
 
 typedef struct {
 	int a, b;               // match score and mismatch penalty

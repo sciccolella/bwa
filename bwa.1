@@ -252,6 +252,17 @@ case, the SAM AS tag reports the best SW score; clipping penalty is not
 deduced. If two numbers are provided, the first is for 5'-end clipping and
 second for 3'-end clipping. [5]
 .TP
+.B -Z
+Never clip. Only alignments spanning the whole read are reported: no CIGAR
+contains S or H, and a read without such an alignment is unmapped. The AS tag is
+the end-to-end score, so
+.B -L
+has no effect on the choice between clipping and extending. Split alignments are
+not produced. Parts of a read hanging over a contig end are written as
+insertions, or the read is unmapped. Hits scoring below
+.BI -k * -A
+are dropped.
+.TP
 .BI -U \ INT
 Penalty for an unpaired read pair. BWA-MEM scores an unpaired read pair as
 .RI scoreRead1+scoreRead2- INT
