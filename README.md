@@ -44,12 +44,26 @@
 > - `AS` is the end-to-end score (mismatches and gaps at the read ends count),
 >   and `-T`, MAPQ and `-J` use it. `-L` no longer decides between clipping and
 >   extending. Hits scoring below `-k` × `-A` (19) are dropped.
-> - Split (chimeric) alignments are not produced, so chimeric reads, reads with
->   adapters and many long reads end up unmapped or with a much lower score.
-> - An indel longer than about 2 × `-w` (200 bp by default) cannot be aligned
->   through, so the read is unmapped. Raise `-w` for long reads.
-> - A read hanging over a contig end is usually unmapped; only sometimes it gets
->   leading or trailing `I`.
+> - Split (chimeric) alignments are not produced.
+>
+> **Caveats of `-Z`**
+>
+> - **Fewer mapped reads.** Chimeric reads, reads with adapters and many long
+>   reads end up unmapped or with a much lower score. Trim adapters first.
+> - **Long indels.** An indel longer than about 2 × `-w` (200 bp by default)
+>   cannot be aligned through, and the two sides are not joined, so the read is
+>   unmapped. Raise `-w` for long reads.
+> - **Contig ends.** A read hanging over a contig end is usually unmapped; only
+>   sometimes it gets leading or trailing `I`.
+> - **MAPQ** can be higher than without `-Z`, because competing partial hits are
+>   gone.
+> - **Full-length hits can be missed.** Chain filtering (`-D`) runs before
+>   extension, so a heavier partial chain can remove a full-length one. An
+>   end-to-end path whose running score drops to 0 is lost, and a mate-rescue
+>   hit is only extended from its best local segment.
+> - **Speed.** Every extension is tried at two band widths, so expect `-Z` to be
+>   slower, especially on long reads. Run time has not been measured.
+> - **Testing.** Only synthetic data so far, not a real genome.
 >
 > **How to run**
 >
