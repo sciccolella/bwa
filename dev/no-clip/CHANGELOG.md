@@ -41,4 +41,5 @@ Targeted cases, default -> `-Z` (mapped, median `AS`):
 - A piece that can be forced to the end with a positive score may no longer be patched with its neighbor. An end-to-end path whose running score drops to 0 is lost.
 - MAPQ can be higher than without `-Z`, because partial competing hits are gone.
 - Not measured: run time (`-Z` runs each extension twice), and behavior on a real genome.
-- `mem_patch_reg` joining two partial pieces was not specifically exercised: no test confirms that path under `-Z`.
+- **Long indels.** The extension crosses an indel up to about `2 x -w` (200 bp by default). Longer ones leave the read unmapped under `-Z`; without it they are split. 5 reads of 2 kb each, run by hand: deletions of 150 and 180 bp map as one record; 250, 300 and 600 bp deletions and a 300 bp insertion are unmapped. `-w 150` maps the 250 and 300 bp deletions and the insertion; the 600 bp deletion needs `-w 400` (`-w 200` is not enough).
+- **Patching never joined anything under `-Z`** in these tests: `-v 4` shows `potential hit merge` attempts for the unmapped indel reads and no merge (the pieces do not overlap on the reference and the required band exceeds `2 x -w`). So the "patch before filtering" order and the "full-length hit wins" tie-break are untested in effect.

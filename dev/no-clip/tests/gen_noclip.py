@@ -23,6 +23,7 @@ def pick(n, c=None):
     st = rnd.randint(1000, len(ref[c]) - n - 1000)
     return c, st, ref[c][st:st+n]
 se, lr = [], []
+irnd = random.Random(5)  # separate stream, so these cases do not shift the other reads
 for i in range(20):
     s = pick(150)[2]
     se.append(('exact_%d' % i, rc(s) if i % 2 else s))
@@ -49,6 +50,8 @@ for i in range(10):
     lr.append(('lrdel60_%d' % i, s[:1900] + s[1960:2060]))              # deletion near one end
     lr.append(('lrchim_%d' % i, s[:1000] + pick(1000)[2]))
     lr.append(('lrtail_%d' % i, s[:1500] + rseq(60)))
+    lr.append(('lrdel300_%d' % i, s[:1000] + s[1300:2300]))             # longer than 2 x -w: unmapped with -Z
+    lr.append(('lrins300_%d' % i, s[:1000] + ''.join(irnd.choice('ACGT') for _ in range(300)) + s[1000:2000]))
 def fq(f, name, s): f.write('@%s\n%s\n+\n%s\n' % (name, s, 'I' * len(s)))
 with open(out + '/se.fq', 'w') as f:
     for n, s in se: fq(f, n, s)

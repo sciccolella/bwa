@@ -258,9 +258,12 @@ contains S or H, and a read without such an alignment is unmapped. The AS tag is
 the end-to-end score, so
 .B -L
 has no effect on the choice between clipping and extending. Split alignments are
-not produced. Parts of a read hanging over a contig end are written as
-insertions, or the read is unmapped. Hits scoring below
-.BI -k * -A
+not produced. A read hanging over a contig end is usually unmapped, and only
+sometimes written with leading or trailing insertions. An indel longer than about twice
+.B -w
+also leaves the read unmapped. Hits scoring below the minimum seed length times
+the matching score
+.RB ( -k " times " -A )
 are dropped.
 .TP
 .BI -U \ INT

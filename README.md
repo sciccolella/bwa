@@ -46,8 +46,10 @@
 >   extending. Hits scoring below `-k` × `-A` (19) are dropped.
 > - Split (chimeric) alignments are not produced, so chimeric reads, reads with
 >   adapters and many long reads end up unmapped or with a much lower score.
-> - A read hanging over a contig end gets leading or trailing `I`, or is
->   unmapped (always when no reference base is left to align against).
+> - An indel longer than about 2 × `-w` (200 bp by default) cannot be aligned
+>   through, so the read is unmapped. Raise `-w` for long reads.
+> - A read hanging over a contig end is usually unmapped; only sometimes it gets
+>   leading or trailing `I`.
 >
 > **How to run**
 >
