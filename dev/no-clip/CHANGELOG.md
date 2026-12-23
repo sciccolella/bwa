@@ -11,7 +11,7 @@ Branch `no-clip`, based on `ties-tiers` `683545d`. Plan: `dev/no-clip/PLAN.md`. 
 - `fastmap.c` (option, help), `bwa.1`, README fork note.
 
 ## Decisions beyond the plan
-- **Score floor** (`min_seed_len * a`, 19 by default) on end-to-end hits. Without `-Z` no hit can score below its seed; without the floor a chimeric mate was rescued with `AS` 2.
+- **Score floor** (`min_seed_len * a`, 19 by default) on end-to-end hits. Without `-Z` no hit can score below its seed; without the floor a chimeric mate was rescued with `AS` 2. Kept: confirmed by the user on 2026-12-23.
 - The optional "only full-length regions hide seeds" change was not made: under `-Z` most long reads have partial regions, and it could make extension much slower.
 - The whole plan was implemented in one Sonnet session at the user's request, not with Opus for Steps 1-2.
 
